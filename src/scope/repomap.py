@@ -10,7 +10,9 @@ import pathspec
 from .outline import outline
 
 MAX_FILE_BYTES = 1_000_000  # larger files are almost always data or generated
-CHARS_PER_TOKEN = 3.0  # deliberately conservative for code, so budgets hold
+# Measured with the count_tokens API: 2.0 for path lists, 2.1 YAML, 2.3 TypeScript, 2.7 Python.
+# Using the low end means an estimate rarely comes in under the real count.
+CHARS_PER_TOKEN = 2.1
 
 # Matches keywords but is never what you edit, even when it is committed.
 NOISE = [

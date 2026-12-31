@@ -74,9 +74,9 @@ def rank(files: dict[str, SourceFile], task: str) -> list[Match]:
         lowered = file.text.lower()
         counts: Counter = Counter()
         for term in terms:
-            if n := _count(term, file.text, lowered):
+            if n := count_hits(term, file.text, lowered):
                 counts[term] = n
-            if _count(term, path, path.lower()):
+            if count_hits(term, path, path.lower()):
                 in_name.setdefault(path, set()).add(term)
         if counts or path in in_name:
             hits[path] = counts
@@ -97,7 +97,7 @@ def rank(files: dict[str, SourceFile], task: str) -> list[Match]:
             rarity = math.log(1 + (len(files) - found_in[term] + 0.5) / (found_in[term] + 0.5))
             weight = n * (K1 + 1) / (n + K1 * length) if n else 0.0
             weight += PATH_BOOST * (term in name_terms)
-            weight += OUTLINE_BOOST * bool(n and _count(term, signatures, low_signatures))
+            weight += OUTLINE_BOOST * bool(n and count_hits(term, signatures, low_signatures))
             score += terms[term] * rarity * weight
         matches.append(Match(path, score, dict(counts.most_common(6))))
     return sorted(matches, key=lambda m: (-m.score, m.path))
@@ -109,7 +109,7 @@ def _stem(word: str) -> str:
     return stem if len(stem) >= 4 else word
 
 
-def _count(term: str, text: str, lowered: str) -> int:
+def count_hits(term: str, text: str, lowered: str) -> int:
     """Count subword hits: `rate` in `rate_limit` and `RateLimiter`, not in `generate`."""
     if len(text) != len(lowered):  # a few Unicode letters change length when lowered
         text = lowered
