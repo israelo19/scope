@@ -123,3 +123,52 @@ def _check_path(path: str, root: Path) -> None:
         raise EditError(f"{path} is outside the repository.")
     if any(part.lower() == ".git" for part in parts):
         raise EditError(f"{path} is inside .git, which must not be changed.")
+
+
+def unified_diff(changes: list[Change]) -> str:
+    """A diff that `git apply` accepts, including new files, deletions and odd endings."""
+    out = []
+    for c in changes:
+        out.append(f"diff --git a/{c.path} b/{c.path}\n")
+        if c.old is None:
+            out.append("new file mode 100644\n")
+        elif c.new is None:
+            out.append("deleted file mode 100644\n")
+        before, after = _native(c.old, c.crlf), _native(c.new, c.crlf)
+        for line in difflib.unified_diff(
+            _split(before),
+            _split(after),
+            "/dev/null" if c.old is None else f"a/{c.path}",
+            "/dev/null" if c.new is None else f"b/{c.path}",
+        ):
+            out.append(line if line.endswith("\n") else line + "\n\\ No newline at end of file\n")
+    return "".join(out)
+
+
+def write_changes(changes: list[Change], root: Path) -> None:
+    """Write everything, or nothing if any file changed since it was read."""
+    for c in changes:
+        now = read_source(root, c.path, max_bytes=1 << 40)
+        if (now.text if now else None) != c.old:
+            raise EditError(f"{c.path} changed on disk while the model was working.")
+    for c in changes:
+        full = root / c.path
+        if c.new is None:
+            full.unlink()
+            continue
+        full.parent.mkdir(parents=True, exist_ok=True)
+        # Write beside the target, then swap, so a crash never leaves half a file.
+        fd, temp = tempfile.mkstemp(dir=full.parent, prefix=".scope-")
+        with os.fdopen(fd, "wb") as f:
+            f.write(_native(c.new, c.crlf).encode())
+        os.chmod(temp, full.stat().st_mode if c.old is not None else 0o644)
+        os.replace(temp, full)
+
+
+def _native(text: str | None, crlf: bool) -> str:
+    return (text or "").replace("\n", "\r\n") if crlf else text or ""
+
+
+def _split(text: str) -> list[str]:
+    # Split on \n only: str.splitlines would also break on form feeds and Unicode separators.
+    return re.findall(r"[^\n]*\n|[^\n]+", text)
