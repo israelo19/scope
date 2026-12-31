@@ -42,3 +42,20 @@ def test_unknown_language_falls_back_to_first_lines():
 def test_long_files_are_capped():
     src = "\n".join(f"def f{i}(): pass" for i in range(500))
     assert len(outline("big.py", src, max_items=40)) == 40
+
+
+@pytest.mark.parametrize(
+    ("path", "source"),
+    [
+        ("app/config.py", 'TOKEN = "hunter2"\n'),
+        ("config.js", "module.exports = {\n  password: 'hunter2',\n}\n"),
+        ("keys.ts", 'export const API_KEY = "hunter2"\n'),
+        ("deploy/env.prod", "export TOKEN=hunter2\n"),
+        ("web.config", '<add key="db" value="hunter2" />\n'),
+        ("tsconfig.jsonc", '{\n  "token": "hunter2"\n}\n'),
+        ("tls.yaml", "cert: |\n  MIIhunter2==\n  hunter2=\n"),
+        ("list.yaml", "tokens:\n  [hunter2]\n"),
+    ],
+)
+def test_literal_values_stay_out_of_the_map(path, source):
+    assert "hunter2" not in "\n".join(outline(path, source))

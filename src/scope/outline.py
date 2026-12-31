@@ -60,10 +60,16 @@ _PATTERNS = {p: re.compile(rf"\s*(?:{p})", re.I if p is _SQL else 0) for p in
              {*_BY_SUFFIX.values(), *_BY_NAME.values()}}  # fmt: skip
 
 _CONFIG_SUFFIXES = {
-    ".json", ".yaml", ".yml", ".toml", ".ini", ".cfg", ".conf", ".properties", ".env",
+    ".json", ".jsonc", ".json5", ".yaml", ".yml", ".toml", ".ini", ".cfg", ".conf", ".config",
+    ".properties", ".env", ".xml", ".plist",
 }  # fmt: skip
-# `key: value`, `key = value`, `"key": value`, `[section]`; only the key is captured.
-_CONFIG_KEY = re.compile(r"""^(\s*(?:-\s+)?)["']?([\w./@-]+)["']?\s*[:=]|^\s*(\[[^\]"']+\])\s*$""")
+_HAS_SECTIONS = {".toml", ".ini", ".cfg", ".conf"}
+# `key: value`, `key = value`, `"key": value`; only the key is captured. A trailing `=` is
+# more likely the end of a base64 secret than an empty setting.
+_CONFIG_KEY = re.compile(r"""^(\s*(?:-\s+)?)["']?([\w./@-]+)["']?\s*(?::|=(?!=|\s*$))""")
+_SECTION = re.compile(r"""^\s*(\[[^\]"']+\])\s*$""")
+# Where a literal value starts in a line of code: `= "`, `: '`.
+_LITERAL = re.compile(r"""\s*[:=]\s*["'`].*""")
 
 
 def outline(path: str, text: str, max_items: int = 40) -> list[str]:
@@ -71,11 +77,11 @@ def outline(path: str, text: str, max_items: int = 40) -> list[str]:
     name = PurePosixPath(path)
     # Config first: `.env.example` and friends must never fall through to raw lines.
     if name.suffix.lower() in _CONFIG_SUFFIXES or name.name.lower().startswith(".env"):
-        return _config_keys(text, max_items)
+        return _config_keys(text, max_items, sections=name.suffix.lower() in _HAS_SECTIONS)
 
     source = _BY_NAME.get(name.name.lower().split(".")[0]) or _BY_SUFFIX.get(name.suffix.lower())
     items = _signatures(text, _PATTERNS[source], max_items) if source else []
-    # Unknown language, or nothing matched: fall back to the first lines.
+    # Unknown language, or nothing matched: fall back to the start of the first lines.
     return items or _head(text, min(max_items, 15))
 
 
@@ -85,25 +91,29 @@ def _signatures(text: str, pattern: re.Pattern, max_items: int) -> list[str]:
         if pattern.match(line):
             # Keep one space of indent so methods read as nested under their class.
             indent = " " if line[:1].isspace() else ""
-            items.append(indent + _clip(line.strip().rstrip("{:( ")))
+            # Drop string values, in case a constant holds a secret.
+            items.append(indent + _clip(_LITERAL.sub("", line.strip()).rstrip("{:( ")))
             if len(items) == max_items:
                 break
     return items
 
 
-def _config_keys(text: str, max_items: int) -> list[str]:
+def _config_keys(text: str, max_items: int, sections: bool) -> list[str]:
     """Key names only. Values are dropped because config is where secrets live."""
     keys: dict[str, None] = {}  # insertion-ordered set
     for line in text.splitlines():
-        if (m := _CONFIG_KEY.match(line)) and len(m[1] or "") <= 6:
-            keys.setdefault(m[2] or m[3])
-            if len(keys) == max_items:
-                break
+        if sections and (m := _SECTION.match(line)):
+            keys.setdefault(m[1])
+        elif (m := _CONFIG_KEY.match(line)) and len(m[1]) <= 6:
+            keys.setdefault(m[2])
+        if len(keys) == max_items:
+            break
     return [_clip("keys: " + ", ".join(keys), 400)] if keys else []
 
 
 def _head(text: str, max_items: int) -> list[str]:
-    lines = (line.strip() for line in text.splitlines())
+    # Cut at the first `:` or `=`, so `TOKEN = abc` in a settings file shows only its name.
+    lines = (re.split(r"[:=]", line, maxsplit=1)[0].strip() for line in text.splitlines())
     return [_clip(line) for line in lines if line][:max_items]
 
 
