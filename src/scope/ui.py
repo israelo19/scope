@@ -51,9 +51,12 @@ def show_usage(usage: Usage) -> None:
 
 
 def confirm(question: str) -> bool:
-    """Ask on stderr. Anything but an explicit yes, including no terminal, means no."""
-    if not sys.stdin.isatty():
-        say("No terminal to confirm in. Re-run with --yes to apply.")
+    """Ask on stderr. Anything but an explicit yes means no."""
+    # With `scope "..." > fix.patch` the diff was never on screen, so there is nothing to approve.
+    if not (sys.stdin.isatty() and sys.stdout.isatty()):
+        say(
+            "Not asking to apply, because the diff was not shown in a terminal. Use --yes to apply."
+        )
         return False
     # Drop keys pressed while the model was working, so they cannot approve an unread diff.
     termios.tcflush(sys.stdin, termios.TCIFLUSH)

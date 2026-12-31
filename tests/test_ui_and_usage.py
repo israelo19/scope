@@ -72,10 +72,19 @@ def test_untrusted_text_cannot_control_the_terminal(repo, capsys, monkeypatch):
     assert painted.count(ui.GREEN) == 2 and "\r" not in painted and "\x1b[8m" not in painted
 
 
+def test_a_redirected_diff_is_never_offered_for_approval(monkeypatch, capsys):
+    ours, theirs = os.openpty()
+    monkeypatch.setattr("sys.stdin", os.fdopen(theirs))  # a terminal to type in, but no diff shown
+    assert ui.confirm("apply? ") is False
+    assert "apply? " not in capsys.readouterr().err
+    os.close(ours)
+
+
 @pytest.mark.parametrize(("typed", "applied"), [("y\n", True), ("n\n", False), ("\n", False)])
 def test_keys_typed_before_the_question_do_not_count(monkeypatch, typed, applied):
     ours, theirs = os.openpty()
     monkeypatch.setattr("sys.stdin", os.fdopen(theirs))
+    monkeypatch.setattr("sys.stdout.isatty", lambda: True, raising=False)
     os.write(ours, b"n\n" if applied else b"y\n")  # typed while the worker was thinking
     answer = threading.Timer(0.3, os.write, (ours, typed.encode()))
     answer.start()
