@@ -25,7 +25,7 @@ STOPWORDS = set(
     problem properly re really refactor remove result results return returns right run running
     same see set should show since so some something still such support sure than that the their
     them then there these they thing this those through to too try trying under unexpected until
-    up update us use used user uses using ve very want was way we well were what when where
+    up update us use used user users uses using ve very want was way we well were what when where
     whether which while who why will with without won work working works would wrong yet you
     your
     """.split()  # noqa: SIM905
