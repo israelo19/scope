@@ -39,6 +39,7 @@ _SUFFIX = re.compile(r"(ations?|ations|ing|ers?|ies|ed|es|e|s|y)$")
 K1, B = 1.2, 0.6  # term saturation and length normalisation
 PATH_BOOST, OUTLINE_BOOST = 2.0, 1.0  # a hit in the name or a signature beats one in the body
 MAX_HITS = 25  # BM25 has saturated long before this, so stop counting
+TASK_END = 4_000  # characters read from each end of a very long task
 
 
 @dataclass
@@ -50,6 +51,10 @@ class Match:
 
 def extract_terms(task: str) -> dict[str, float]:
     """Map search terms to weights: exact identifiers first, then stemmed plain words."""
+    if len(task) > 2 * TASK_END:
+        # A pasted log: the request and the final error sit at its ends. Every extra term
+        # means another scan of the whole repo.
+        task = f"{task[:TASK_END]}\n{task[-TASK_END:]}"
     terms: dict[str, float] = {}
     for ident in _IDENTIFIER.findall(task):
         # snake_case, camelCase, kebab-case and dotted names are almost always real symbols.
@@ -104,9 +109,12 @@ def rank(files: dict[str, SourceFile], task: str) -> list[Match]:
 
 
 def _stem(word: str) -> str:
-    """Trim common endings so `pagination` finds `paginate`. Never below four letters."""
+    """Trim common endings so `pagination` finds `paginate`, but keep at least four letters."""
     stem = _SUFFIX.sub("", word)
-    return stem if len(stem) >= 4 else word
+    if len(stem) >= 4:
+        return stem
+    # Short words only lose a plural: `roles` finds `role`, `jobs` finds `job`.
+    return word[:-1] if len(word) > 3 and re.search(r"[^s]s$", word) else word
 
 
 def count_hits(term: str, text: str, lowered: str) -> int:
@@ -116,7 +124,10 @@ def count_hits(term: str, text: str, lowered: str) -> int:
     hits, at = 0, lowered.find(term)
     while at != -1 and hits < MAX_HITS:
         before = text[at - 1] if at else " "
-        # A subword starts after a non-letter, or at a capital that follows a lowercase letter.
-        hits += not before.isalpha() or (before.islower() and text[at].isupper())
+        # A subword starts after a non-letter, or at a capital: `Parser` in `HtmlParser` and,
+        # because a lowercase letter comes next, in `XMLParser`.
+        hits += not before.isalpha() or (
+            text[at].isupper() and (before.islower() or text[at + 1 : at + 2].islower())
+        )
         at = lowered.find(term, at + len(term))
     return hits

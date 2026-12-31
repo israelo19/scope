@@ -88,6 +88,7 @@ def outline(path: str, text: str, max_items: int = 40) -> list[str]:
 def _signatures(text: str, pattern: re.Pattern, max_items: int) -> list[str]:
     items = []
     for line in text.splitlines():
+        line = line[:200]  # some patterns are slow on very long lines
         if pattern.match(line):
             # Keep one space of indent so methods read as nested under their class.
             indent = " " if line[:1].isspace() else ""

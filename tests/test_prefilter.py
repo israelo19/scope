@@ -48,3 +48,16 @@ def test_length_changing_unicode_does_not_crash():
 def test_no_matches_is_an_empty_list():
     assert rank(files(a="x = 1"), "zebra") == []
     assert rank(files(a="x = 1"), "fix the bug") == []
+
+
+def test_short_plurals_and_acronyms_match():
+    assert rank(files(role="class Role: ..."), "roles are not saved")
+    assert rank(files(a="class XMLParser: ..."), "parser crashes")
+    assert not rank(files(a="SEPARATOR = 1"), "rat")
+
+
+def test_a_pasted_log_keeps_only_its_ends():
+    terms = extract_terms("fix webhook\n" + "noise_line_x\n" * 5000 + "KeyError: invoice")
+    assert "webhook" in terms and "invoic" in terms
+    middle = "\n".join(f"request_{i:06}" for i in range(5000))
+    assert len(extract_terms(middle)) < 1000
