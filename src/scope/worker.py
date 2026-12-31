@@ -44,6 +44,7 @@ a few surrounding lines when the changed lines are not unique, but do not quote 
 stretches.
 - Use one <edit> block per change. Later blocks see the result of earlier ones.
 - To insert, quote a neighbouring line and repeat it in <replace>. To delete, leave <replace> empty.
+- To fill in a file that is empty, leave <search> empty.
 - Never abbreviate code with placeholders such as "rest unchanged".
 
 If you cannot make a correct change without seeing another file, do not guess. Reply with only \
