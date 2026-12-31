@@ -1,3 +1,5 @@
+import time
+
 import pytest
 
 from scope.outline import outline
@@ -60,3 +62,9 @@ def test_long_files_are_capped():
 )
 def test_literal_values_stay_out_of_the_map(path, source):
     assert "hunter2" not in "\n".join(outline(path, source))
+
+
+def test_hostile_spacing_does_not_stall():
+    start = time.monotonic()
+    outline("A.java", ("public" + " " * 190 + "x\n") * 2000)
+    assert time.monotonic() - start < 2  # was about 30 seconds

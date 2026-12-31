@@ -65,6 +65,8 @@ def extract_terms(task: str) -> dict[str, float]:
             low = part.lower()
             if len(low) > 1 and low not in terms and low not in STOPWORDS and not low.isdigit():
                 terms.setdefault(_stem(low), 1.0)
+                if len(low) == 4:  # `cors` is not a plural, so keep it next to `cor`
+                    terms.setdefault(low, 1.0)
     return terms
 
 

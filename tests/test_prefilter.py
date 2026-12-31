@@ -54,6 +54,8 @@ def test_short_plurals_and_acronyms_match():
     assert rank(files(role="class Role: ..."), "roles are not saved")
     assert rank(files(a="class XMLParser: ..."), "parser crashes")
     assert not rank(files(a="SEPARATOR = 1"), "rat")
+    noise = {f"core{i}": "core = correct = 1\n" * 9 for i in range(9)}
+    assert rank(files(cors="allow = 1", **noise), "cors is blocked")[0].path == "cors.py"
 
 
 def test_a_pasted_log_keeps_only_its_ends():

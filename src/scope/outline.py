@@ -30,7 +30,7 @@ _JVM = (  # Java, Kotlin, C#, Swift, Scala, PHP, Dart
     r"((public|private|protected|internal|static|final|abstract|sealed|open|override|data|async"
     r"|suspend|virtual|partial|readonly)\s+)*(class|interface|enum|record|struct|object|trait"
     r"|protocol|extension|namespace|fun|func|function|def)\s+\w+"
-    r"|((public|private|protected|internal|static)\s+)+[\w<>\[\],.? ]+\s+\w+\s*\("
+    r"|((public|private|protected|internal|static)\s+)+[\w<>\[\],.?][\w<>\[\],.? ]*\s\w+\s*\("
 )
 _C = (
     r"(struct|class|enum|union|namespace|typedef)\s+\w+|#define\s+\w+"
