@@ -19,10 +19,11 @@ from .worker import solve
 def build_parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(
         prog="scope",
+        usage='%(prog)s "TASK" [options]',
         description="Point a strong coding model at one task, scoped to only the files it needs.",
         epilog='example: scope "fix the docker healthcheck"',
     )
-    p.add_argument("task", help="what to do, in plain words")
+    p.add_argument("task", help="what to do, in plain words; put it before --files")
     p.add_argument("--model", help="worker model that writes the change")
     p.add_argument("--selector-model", help="cheap model that picks the files")
     p.add_argument("--budget", type=int, metavar="TOKENS", help="most file content to send")
@@ -48,15 +49,15 @@ def main(argv: list[str] | None = None) -> int:
             raise ScopeError("Give a task in words, and a budget above zero.")
         claude = Claude()
         return run(args, config, root, claude)
-    except (ScopeError, EditError) as e:
+    except (ScopeError, EditError, OSError) as e:
         say(f"scope: {e}")
         return 1
     except KeyboardInterrupt:
-        say("\nStopped. Nothing was changed.")
+        say("\nStopped.")
         return 130
     finally:
         # Tokens already spent are reported even when a later step fails.
-        if claude and claude.usage.calls:
+        if claude and (claude.usage.calls or claude.usage.unfinished):
             show_usage(claude.usage)
 
 

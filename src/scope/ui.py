@@ -1,6 +1,8 @@
 """Terminal output. Everything goes to stderr except the diff and the dry-run list."""
 
+import re
 import sys
+import termios
 import threading
 import time
 from contextlib import contextmanager
@@ -13,8 +15,17 @@ from .selector import Pick
 GREEN, RED, CYAN, DIM, RESET = "\033[32m", "\033[31m", "\033[36m", "\033[2m", "\033[0m"
 
 
+# Control characters and text-direction overrides, which could hide or rewrite what the user
+# is asked to approve. File names, file contents and model output are all untrusted.
+_CONTROL = re.compile(r"\r(?!\n)|[\x00-\x08\x0b\x0c\x0e-\x1f\x7f-\x9f\u202a-\u202e\u2066-\u2069]")
+
+
+def clean(text: str) -> str:
+    return _CONTROL.sub("\ufffd", text)
+
+
 def say(message: str) -> None:
-    print(message, file=sys.stderr, flush=True)
+    print(clean(message), file=sys.stderr, flush=True)
 
 
 def show_files(picks: list[Pick], loaded: list[Loaded], dropped: list[str], to) -> None:
@@ -24,7 +35,7 @@ def show_files(picks: list[Pick], loaded: list[Loaded], dropped: list[str], to) 
     for p in picks:
         if item := by_path.get(p.path):
             size = f"~{estimate_tokens(item.text):,} tok" + (" (excerpt)" if item.partial else "")
-            print(f"  {p.role:7} {p.path:{width}}  {size}  {p.reason}", file=to)
+            print(clean(f"  {p.role:7} {p.path:{width}}  {size}  {p.reason}"), file=to)
     if dropped:
         print(f"  over budget, left out: {', '.join(dropped)} (raise --budget)", file=to)
 
@@ -35,6 +46,8 @@ def show_usage(usage: Usage) -> None:
         say(f"  {c.step:9} {c.model}  {c.input_tokens:,} in  {c.output_tokens:,} out  {cost}")
     total = usage.cost
     say(f"  total     {f'~${total:.4f}' if total is not None else 'cost unknown'}")
+    if usage.unfinished:
+        say("  A call that was cut short may also be billed. It is not in this total.")
 
 
 def confirm(question: str) -> bool:
@@ -42,6 +55,8 @@ def confirm(question: str) -> bool:
     if not sys.stdin.isatty():
         say("No terminal to confirm in. Re-run with --yes to apply.")
         return False
+    # Drop keys pressed while the model was working, so they cannot approve an unread diff.
+    termios.tcflush(sys.stdin, termios.TCIFLUSH)
     print(question, end="", file=sys.stderr, flush=True)
     return sys.stdin.readline().strip().lower() in ("y", "yes")
 
@@ -50,8 +65,7 @@ def paint_diff(diff: str) -> str:
     if not sys.stdout.isatty():
         return diff
     out = []
-    # Escape codes inside a file could hide lines from the person reviewing the diff.
-    for line in diff.replace("\x1b", "␛").splitlines(keepends=True):
+    for line in re.findall(r"[^\n]*\n", clean(diff)):
         colour = {"+": GREEN, "-": RED, "@": CYAN}.get(line[0], "")
         if line.startswith(("+++", "---", "diff ")):
             colour = DIM
