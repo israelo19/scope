@@ -82,3 +82,84 @@ def test_manual_files_skip_the_selector(repo, api, monkeypatch):
     api.reply(FIX)
     assert main(["fix the port", "--yes", "--files", "server.py"]) == 0
     assert len(api.requests) == 1
+
+
+def test_without_a_terminal_nothing_is_applied(repo, api, capsys):
+    api.reply(FIX)
+    assert main(["fix the port", "--files", "app/server.py"]) == 0
+    assert (repo / "app/server.py").read_text() == "PORT = 80\n"
+    assert "--yes" in capsys.readouterr().err
+
+
+def test_worker_can_ask_for_a_missing_file(repo, api, capsys):
+    api.reply("<need_files>\napp/health.py\n</need_files>", FIX)
+    assert main(["fix the port", "--yes", "--files", "app/server.py"]) == 0
+    first, second = api.requests
+    assert second["messages"][: len(first["messages"])] == first["messages"]  # append only
+    assert second["messages"][1]["content"][0]["signature"] == "sig"  # thinking kept intact
+    assert "def health()" in second["messages"][-1]["content"]
+    assert "app/health.py" in capsys.readouterr().err
+
+
+def test_failed_edit_is_repaired_once(repo, api):
+    api.reply(FIX.replace("PORT = 80\n", "PORT = 81\n"), FIX)
+    assert main(["fix the port", "--yes", "--files", "app/server.py"]) == 0
+    assert "closest lines" in api.requests[1]["messages"][-1]["content"]
+    assert (repo / "app/server.py").read_text() == "PORT = 8080\n"
+
+
+def test_gives_up_cleanly_when_edits_never_match(repo, api, capsys):
+    api.reply(*[FIX.replace("PORT = 80\n", "nope\n")] * 3)
+    assert main(["fix the port", "--yes", "--files", "app/server.py"]) == 1
+    assert (repo / "app/server.py").read_text() == "PORT = 80\n"
+    err = capsys.readouterr().err
+    assert "Nothing was written" in err and "total" in err  # spend is still reported
+
+
+def test_invented_paths_are_ignored_and_reported(repo, api, capsys):
+    api.pick("app/ghost.py", "server.py")  # the second is repaired to app/server.py
+    api.pick("app/server.py")
+    assert main(["fix the port", "--dry-run"]) == 0
+    out, err = capsys.readouterr()
+    assert "app/ghost.py" in err and "app/server.py" in out
+
+
+def test_nothing_relevant_is_a_clear_error(repo, api, capsys):
+    api.pick()
+    assert main(["translate the opera"]) == 1
+    assert "--files" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("stop", ["refusal", "max_tokens", "schema_enforcement_failed"])
+def test_unusable_answers_are_errors(repo, api, stop, capsys):
+    api.reply(FIX, stop=stop)
+    assert main(["fix the port", "--yes", "--files", "app/server.py"]) == 1
+    assert (repo / "app/server.py").read_text() == "PORT = 80\n"
+
+
+def test_budget_drops_the_lowest_ranked_file(repo, api, capsys):
+    (repo / "app/health.py").write_text("x = 1\n" * 200)
+    api.pick("app/server.py", "app/health.py")
+    api.pick("app/server.py", "app/health.py")
+    assert main(["fix the port", "--dry-run", "--budget", "50"]) == 0
+    assert "left out: app/health.py" in capsys.readouterr().out
+
+
+def test_config_file_and_typos(repo, api, capsys):
+    (repo / ".scope.toml").write_text('exclude = ["docs/"]\nselector_model = "claude-sonnet-5-6"\n')
+    api.pick("app/server.py")
+    api.pick("app/server.py")
+    main(["fix the port", "--dry-run"])
+    assert api.requests[0]["model"] == "claude-sonnet-5-6"
+    assert "salaries" not in json.dumps(api.requests)
+    (repo / ".scope.toml").write_text('excludes = ["docs/"]\n')
+    assert main(["fix the port"]) == 1
+    assert "Unknown setting" in capsys.readouterr().err
+
+
+def test_missing_credentials_are_explained(repo, monkeypatch, capsys, tmp_path):
+    for name in ("ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "ANTHROPIC_PROFILE"):
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.setenv("HOME", str(tmp_path / "nobody"))
+    assert main(["fix the port", "--files", "app/server.py"]) == 1
+    assert "ant auth login" in capsys.readouterr().err
