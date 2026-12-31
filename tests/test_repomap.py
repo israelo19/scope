@@ -3,7 +3,7 @@ import subprocess
 import pytest
 
 from scope.errors import ScopeError
-from scope.repomap import build_map, find_root, read_source
+from scope.repomap import SENSITIVE_LOOKING, build_map, find_root, read_source
 
 
 def write(root, files):
@@ -49,7 +49,7 @@ def test_sensitive_files_are_withheld_but_code_is_not(repo):
     })  # fmt: skip
     result = build_map(repo)
     assert set(result.files) == {".env.example", "app/secrets.py"}
-    assert result.skipped["sensitive"] == 5
+    assert result.skipped[SENSITIVE_LOOKING] == 5
 
 
 def test_binary_huge_symlink_and_deleted_files_are_skipped(repo):
@@ -83,7 +83,7 @@ def test_root_is_the_git_toplevel(tmp_path):
 def test_secret_files_are_withheld(repo, path):
     write(repo, {path: "hunter2", "app.py": "x = 1\n"})
     found = build_map(repo)
-    assert set(found.files) == {"app.py"} and found.skipped["sensitive"] == 1
+    assert set(found.files) == {"app.py"} and found.skipped[SENSITIVE_LOOKING] == 1
 
 
 def test_code_about_secrets_is_kept(repo):

@@ -85,7 +85,8 @@ class Claude:
 
     def ask_json(self, step: str, model: str, system: str, prompt: str, schema: dict) -> str:
         """One structured request. Returns JSON text; the caller still validates it."""
-        params = self._params(model, system, [{"role": "user", "content": prompt}], "medium")
+        # High effort finds the same files as medium but adds far fewer unneeded ones.
+        params = self._params(model, system, [{"role": "user", "content": prompt}], "high")
         params["max_tokens"] = 16_000  # the answer is short; the rest is room for thinking
         params.setdefault("output_config", {})["format"] = {"type": "json_schema", "schema": schema}
         return _text(self._send(step, self._client.messages, params))

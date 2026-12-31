@@ -36,6 +36,10 @@ SENSITIVE = [
     *("secret*.json", "*secret.y*ml", "*secrets.y*ml", "secret*.y*ml", "secrets.toml"),
     *("client_secret*.json", "service[-_]account*.json", "serviceaccount*.json"),
 ]
+# Why a file is not in the map, in words the user sees.
+SENSITIVE_LOOKING = "sensitive-looking"
+VENDORED = "excluded, vendored or generated"
+UNREADABLE = "binary, over 1 MB or not UTF-8"
 
 
 @dataclass
@@ -72,15 +76,15 @@ def build_map(root: Path, exclude: list[str] | None = None) -> RepoMap:
     sensitive = _spec(SENSITIVE)
     noise = _spec(NOISE + (exclude or []))
     files: dict[str, SourceFile] = {}
-    skipped = dict.fromkeys(("sensitive", "excluded", "binary or too large"), 0)
+    skipped = dict.fromkeys((SENSITIVE_LOOKING, VENDORED, UNREADABLE), 0)
 
     for path in sorted(_list_files(root)):
         if sensitive.match_file(path.lower()):
-            skipped["sensitive"] += 1
+            skipped[SENSITIVE_LOOKING] += 1
         elif noise.match_file(path):
-            skipped["excluded"] += 1
+            skipped[VENDORED] += 1
         elif (file := read_source(root, path)) is None:
-            skipped["binary or too large"] += 1
+            skipped[UNREADABLE] += 1
         else:
             file.outline = outline(path, file.text)
             files[path] = file

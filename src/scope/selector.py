@@ -8,7 +8,7 @@ import json
 from collections import defaultdict
 from dataclasses import dataclass
 
-from .context import pack, render
+from .context import fair_share, pack, render
 from .llm import Claude, ScopeError
 from .prefilter import Match, extract_terms
 from .repomap import RepoMap, estimate_tokens
@@ -105,8 +105,9 @@ def shortlist(claude, model, task, repo, matches) -> tuple[list[Pick], list[str]
 
 def confirm(claude, model, task, repo, picks) -> tuple[list[Pick], list[str]]:
     files = [repo.files[p.path] for p in picks]
-    loaded, _ = pack(files, extract_terms(task), CONFIRM_TOKENS, CONFIRM_FILE_TOKENS)
-    paths = path_tree(repo.files, 20_000)
+    per_file = fair_share(files, CONFIRM_TOKENS, CONFIRM_FILE_TOKENS)
+    loaded, _ = pack(files, extract_terms(task), CONFIRM_TOKENS, per_file)
+    paths = path_tree(repo.files, PATH_TOKENS)
     prompt = (
         f"<all_paths>\n{paths}\n</all_paths>\n\n<candidates>\n{render(loaded)}\n</candidates>"
         f"\n\n<task>\n{task}\n</task>"

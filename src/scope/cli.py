@@ -80,15 +80,15 @@ def run(args: argparse.Namespace, config: Config, root: Path, claude: Claude) ->
 def auto_picks(task: str, config: Config, repo: RepoMap, claude: Claude) -> list[Pick]:
     if not repo.files:
         raise ScopeError(f"No readable text files in {repo.root}.")
-    if withheld := repo.skipped["sensitive"]:
-        say(f"{withheld} sensitive-looking file(s) withheld, such as .env or keys")
+    if left_out := ", ".join(f"{n:,} {reason}" for reason, n in repo.skipped.items() if n):
+        say(f"files left out of the map: {left_out}")
     matches = rank(repo.files, task)
     if not matches:
         say("no file shares a word with the task, so choosing from the repo map alone")
     with status(f"{config.selector_model} is choosing from {len(repo.files)} files"):
         picks, unknown = select(claude, config.selector_model, task, repo, matches)
     if unknown:
-        say(f"ignored paths that do not exist: {', '.join(unknown)}")
+        say(f"ignored paths that are not in the map: {', '.join(unknown)}")
     if not picks:
         raise ScopeError("No relevant files found. Reword the task, or name files with --files.")
     return picks
