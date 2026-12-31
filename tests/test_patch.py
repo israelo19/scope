@@ -1,5 +1,6 @@
 import os
 import subprocess
+import time
 
 import pytest
 
@@ -110,3 +111,71 @@ def test_refuses_to_overwrite_a_file_that_changed(repo):
     with pytest.raises(EditError, match="changed on disk"):
         write_changes(changes, repo)
     assert (repo / "a.txt").read_text() == "1\n"  # all or nothing
+
+
+def test_several_pairs_in_one_block_all_apply(repo):
+    pair = "<search>\n{0}\n</search>\n<replace>\n{1}\n</replace>\n"
+    body = pair.format("a", "A") + pair.format("c", "C")
+    run(repo, load(repo, f="a\nb\nc\n"), f'<edit path="f.txt">\n{body}</edit>\n')
+    assert (repo / "f.txt").read_text() == "A\nb\nC\n"
+
+
+@pytest.mark.parametrize(
+    "answer",
+    [
+        '<create path="new.md">\nuse\n</create>\nto close\n</create>\n',
+        edit("f.txt", "a\n", "x\n</replace>\ny\n"),
+    ],
+)
+def test_content_holding_our_own_tags_is_refused(repo, answer):
+    with pytest.raises(EditError):
+        parse_changes(answer, load(repo, f="a\n"), repo)
+
+
+def test_an_empty_file_can_be_filled_in(repo):
+    run(repo, load(repo, f=""), edit("f.txt", "", "x = 1\n"))
+    assert (repo / "f.txt").read_text() == "x = 1\n"
+
+
+def test_mixed_line_endings_survive(repo):
+    run(repo, load(repo, f="a\r\nb\r\nc\n"), edit("f.txt", "a\nb\n", "a\nB\n"))
+    assert (repo / "f.txt").read_bytes() == b"a\r\nB\r\nc\n"
+
+
+def test_dotted_path_is_the_same_file(repo):
+    changes = run(repo, load(repo, f="a\n"), edit("./f.txt", "a\n", "b\n"))
+    assert [c.path for c in changes] == ["f.txt"]
+
+
+def test_new_file_never_replaces_one_that_appeared(repo):
+    changes = parse_changes('<create path="n.txt">\nx\n</create>\n', {}, repo)
+    (repo / "n.txt").write_bytes(b"caf\xe9")  # not UTF-8, so the reader reports it as missing
+    with pytest.raises(EditError, match="changed on disk"):
+        write_changes(changes, repo)
+    assert (repo / "n.txt").read_bytes() == b"caf\xe9"
+
+
+@pytest.mark.skipif(os.geteuid() == 0, reason="root can write anywhere")
+def test_a_failed_write_changes_nothing(repo):
+    (repo / "locked").mkdir()
+    visible = load(repo, f="a\n", **{"locked/g": "a\n"})
+    changes = parse_changes(
+        edit("f.txt", "a\n", "b\n") + '<delete path="locked/g.txt"/>', visible, repo
+    )
+    (repo / "locked").chmod(0o555)
+    try:
+        with pytest.raises(EditError, match="Could not write"):
+            write_changes(changes, repo)
+    finally:
+        (repo / "locked").chmod(0o755)
+    assert (repo / "f.txt").read_text() == "a\n"
+    assert not list(repo.rglob(".scope-*"))
+
+
+def test_a_near_miss_in_a_long_file_is_reported_quickly(repo):
+    lines = [f"def handler_{i}(request): return render(request, {i})" for i in range(3000)]
+    quote = "\n".join(lines[2000:2030]) + "  # changed\n"
+    start = time.monotonic()
+    with pytest.raises(EditError, match="handler_2010"):
+        parse_changes(edit("f.txt", quote, "x\n"), load(repo, f="\n".join(lines)), repo)
+    assert time.monotonic() - start < 10  # was over a minute
