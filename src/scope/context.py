@@ -4,7 +4,7 @@ from collections.abc import Iterable
 from dataclasses import dataclass
 
 from .prefilter import count_hits
-from .repomap import SourceFile, estimate_tokens
+from .repomap import CHARS_PER_TOKEN, SourceFile, estimate_tokens
 
 BLOCK = 40  # lines per block when a file has to be cut down
 
@@ -28,11 +28,15 @@ def excerpt(text: str, terms: Iterable[str], max_tokens: int) -> str:
         return -sum(h > 0 for h in hits), -sum(hits), i
 
     keep, used = set(), 0
-    for i in sorted(range(len(blocks)), key=score):
+    best_first = sorted(range(len(blocks)), key=score)
+    for i in best_first:
         cost = estimate_tokens(blocks[i])
         if used + cost <= max_tokens:
             keep.add(i)
             used += cost
+    if not keep:  # very long lines: show the start of the best block rather than nothing
+        start = blocks[best_first[0]][: int(max_tokens * CHARS_PER_TOKEN)]
+        return f"{start}\n[... the rest is omitted ...]\n"
 
     out, gap = [], None
     for i, block in enumerate([*blocks, ""]):
@@ -47,13 +51,27 @@ def excerpt(text: str, terms: Iterable[str], max_tokens: int) -> str:
     return "".join(out)
 
 
+def fair_share(files: list[SourceFile], budget: int, most: int) -> int:
+    """The largest per-file limit, up to `most`, at which every file still gets some room."""
+    left = budget
+    for i, size in enumerate(sorted(f.tokens for f in files)):
+        share = left // (len(files) - i)
+        if size > share:
+            return min(share, most)
+        left -= size  # a small file leaves its unused share to the bigger ones
+    return most
+
+
 def pack(
     files: list[SourceFile], terms: Iterable[str], budget: int, per_file: int | None = None
 ) -> tuple[list[Loaded], list[str]]:
     """Load ranked files until the budget runs out. Returns (loaded, dropped paths)."""
     loaded, dropped, left = [], [], budget
-    for file in files:
+    for i, file in enumerate(files):
         limit = min(left, per_file or left)
+        if i == 0 and not per_file and file.tokens > left:
+            # Cutting the top file a little more is better than losing all the others.
+            limit = max(left - sum(f.tokens for f in files[1:]), left // 2)
         if file.tokens <= limit:
             loaded.append(Loaded(file, file.text))
             left -= file.tokens
@@ -69,9 +87,13 @@ def pack(
 
 def render(loaded: list[Loaded]) -> str:
     """Files as tagged blocks, which keep code readable and need no escaping."""
+    # Pick a tag no file contains, so a file cannot close its own block and pose as the prompt.
+    tag = "file"
+    while any(f"</{tag}" in item.text for item in loaded):
+        tag += "_"
     parts = []
     for item in loaded:
         note = ' note="excerpt: some lines are omitted"' if item.partial else ""
         body = item.text if item.text.endswith("\n") else item.text + "\n"
-        parts.append(f'<file path="{item.file.path}"{note}>\n{body}</file>')
+        parts.append(f'<{tag} path="{item.file.path}"{note}>\n{body}</{tag}>')
     return "\n\n".join(parts)
