@@ -16,6 +16,7 @@ from .repomap import RepoMap, estimate_tokens
 MAP_TOKENS = 90_000  # stays under Haiku's 100K long-prompt price step
 CONFIRM_TOKENS = 70_000
 CONFIRM_FILE_TOKENS = 12_000
+PATH_TOKENS = 20_000  # the path list that lets a model name files beyond those it was shown
 DETAILED = 40  # lexical candidates shown with their full outline
 COMPACT = 12  # outline items per file for everything else
 
@@ -105,7 +106,7 @@ def shortlist(claude, model, task, repo, matches) -> tuple[list[Pick], list[str]
 def confirm(claude, model, task, repo, picks) -> tuple[list[Pick], list[str]]:
     files = [repo.files[p.path] for p in picks]
     loaded, _ = pack(files, extract_terms(task), CONFIRM_TOKENS, CONFIRM_FILE_TOKENS)
-    paths = _tree(repo.files, 20_000)
+    paths = path_tree(repo.files, 20_000)
     prompt = (
         f"<all_paths>\n{paths}\n</all_paths>\n\n<candidates>\n{render(loaded)}\n</candidates>"
         f"\n\n<task>\n{task}\n</task>"
@@ -128,7 +129,7 @@ def render_map(repo: RepoMap, matches: list[Match], budget: int = MAP_TOKENS) ->
     top = {m.path for m in matches[:DETAILED]}
     rest = [p for p in dict.fromkeys([*ranked, *repo.files]) if p not in top]
     left = budget - estimate_tokens(head)
-    names = min(estimate_tokens(_tree(rest, left)), left // 2)
+    names = min(estimate_tokens(path_tree(rest, left)), left // 2)
     left -= names
     lines, named_only = [], []
     for path in rest:
@@ -140,11 +141,11 @@ def render_map(repo: RepoMap, matches: list[Match], budget: int = MAP_TOKENS) ->
             named_only.append(path)
     body = "\n".join(sorted(lines))
     if named_only:
-        body += "\n\n# Files listed by name only\n" + _tree(named_only, names)
+        body += "\n\n# Files listed by name only\n" + path_tree(named_only, names)
     return f"{head}\n\n# Other files\n{body}"
 
 
-def _tree(paths, budget: int) -> str:
+def path_tree(paths, budget: int) -> str:
     """Paths grouped by directory. Past the budget, list only the directory and its size."""
     folders: dict[str, list[str]] = defaultdict(list)
     for path in paths:
