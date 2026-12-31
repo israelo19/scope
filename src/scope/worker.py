@@ -86,7 +86,7 @@ def solve(
     added: list[str] = []
 
     for attempt in range(MAX_FOLLOW_UPS + 1):
-        message = claude.stream("worker", model, SYSTEM, messages, on_text)
+        message = claude.write("worker", model, SYSTEM, messages, on_text)
         answer = "".join(b.text for b in message.content if b.type == "text")
         if need := _NEED.search(answer):
             follow_up, new = _more_files(need[1], task, repo, visible, budget)

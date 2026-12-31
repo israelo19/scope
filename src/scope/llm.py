@@ -35,6 +35,10 @@ MODELS = {
 }
 LONG_PROMPT = 100_000
 
+# Every request streams, so a healthy connection is never quiet for long: the API sends
+# keepalives while a model thinks. The SDK default would sit on a dead one for 10 minutes.
+SILENCE_LIMIT = 90.0
+
 
 class ScopeError(Exception):
     """A failure to show the user as one plain sentence, without a traceback."""
@@ -76,9 +80,9 @@ class Usage:
 class Claude:
     """The two request shapes scope needs: a schema-bound answer and a streamed one."""
 
-    def __init__(self, client: anthropic.Anthropic | None = None):
-        # Zero-arg: resolves ANTHROPIC_API_KEY, then an `ant auth login` profile.
-        self._client = client or anthropic.Anthropic()
+    def __init__(self):
+        # No explicit key: resolves ANTHROPIC_API_KEY, then an `ant auth login` profile.
+        self._client = anthropic.Anthropic(timeout=anthropic.Timeout(SILENCE_LIMIT, connect=10.0))
         self.usage = Usage()
 
     def ask_json(self, step: str, model: str, system: str, prompt: str, schema: dict) -> str:
@@ -86,13 +90,10 @@ class Claude:
         params = self._params(model, system, [{"role": "user", "content": prompt}], "medium")
         params["max_tokens"] = 16_000  # the answer is short; the rest is room for thinking
         params.setdefault("output_config", {})["format"] = {"type": "json_schema", "schema": schema}
-        with _friendly_errors():
-            message = self._client.messages.create(**params)
-        self.usage.add(step, message)
-        return _text(message)
+        return _text(self._send(step, self._client.messages, params))
 
-    def stream(self, step: str, model: str, system: str, messages: list[dict], on_text) -> object:
-        """One streamed request. Returns the full message, so a follow-up can append it."""
+    def write(self, step: str, model: str, system: str, messages: list[dict], on_text) -> object:
+        """One long-form request. Returns the full message, so a follow-up can append it."""
         params = self._params(model, system, messages, "high")
         info = MODELS.get(model)
         api = self._client.messages
@@ -100,12 +101,17 @@ class Claude:
             # Benign security fixes can trip a safety classifier; let the API retry elsewhere.
             api = self._client.beta.messages
             params |= {"fallbacks": "default", "betas": ["server-side-fallback-2026-07-01"]}
+        message = self._send(step, api, params, on_text)
+        _text(message)  # raises on a refusal or a cut-off answer
+        return message
+
+    def _send(self, step: str, api, params: dict, on_text=None):
         with _friendly_errors(), api.stream(**params) as stream:
             for text in stream.text_stream:
-                on_text(text)
+                if on_text:
+                    on_text(text)
             message = stream.get_final_message()
         self.usage.add(step, message)
-        _text(message)  # raises on a refusal or a cut-off answer
         return message
 
     def _params(self, model: str, system: str, messages: list[dict], effort: str) -> dict:
@@ -122,14 +128,19 @@ class Claude:
 
 
 def _text(message) -> str:
+    """The answer, but only if it is complete. Half an answer could be half a fix."""
     match message.stop_reason:
+        case "end_turn":
+            return "".join(block.text for block in message.content if block.type == "text")
         case "refusal":
-            raise ScopeError(f"{message.model} declined this task. Try another --model.")
+            problem = "declined this task. Try another --model."
         case "max_tokens" | "model_context_window_exceeded":
-            raise ScopeError(f"{message.model} ran out of room. Try a smaller --budget or task.")
-        case "schema_enforcement_failed":
-            raise ScopeError(f"{message.model} did not return a usable answer.")
-    return "".join(block.text for block in message.content if block.type == "text")
+            problem = "ran out of room. Try a smaller --budget or task."
+        case None:  # the SDK raises nothing when a stream is cut off
+            problem = "was cut off mid-answer by a dropped connection. Try again."
+        case other:
+            problem = f"did not return a usable answer ({other}). Try again."
+    raise ScopeError(f"{message.model} {problem}")
 
 
 @contextmanager

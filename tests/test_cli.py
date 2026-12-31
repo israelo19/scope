@@ -130,11 +130,22 @@ def test_nothing_relevant_is_a_clear_error(repo, api, capsys):
     assert "--files" in capsys.readouterr().err
 
 
-@pytest.mark.parametrize("stop", ["refusal", "max_tokens", "schema_enforcement_failed"])
-def test_unusable_answers_are_errors(repo, api, stop, capsys):
+@pytest.mark.parametrize(
+    ("stop", "message"),
+    [
+        ("refusal", "declined"),
+        ("max_tokens", "ran out of room"),
+        ("schema_enforcement_failed", "usable answer"),
+        ("drop", "cut off"),  # a complete-looking edit from a dropped stream is not trusted
+        ("stall", "Could not reach"),
+    ],
+)
+def test_incomplete_answers_are_never_applied(repo, api, stop, message, capsys, monkeypatch):
+    monkeypatch.setattr("scope.llm.SILENCE_LIMIT", 0.3)
     api.reply(FIX, stop=stop)
     assert main(["fix the port", "--yes", "--files", "app/server.py"]) == 1
     assert (repo / "app/server.py").read_text() == "PORT = 80\n"
+    assert message in capsys.readouterr().err
 
 
 def test_budget_drops_the_lowest_ranked_file(repo, api, capsys):

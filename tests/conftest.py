@@ -11,7 +11,7 @@ class FakeAPI:
     def __init__(self):
         self.replies: list[tuple[str, str]] = []  # (text, stop_reason), used in order
         self.requests: list[dict] = []
-        self.paths: list[str] = []
+        self.release = threading.Event()  # lets a stalled reply finish at teardown
 
     def reply(self, *texts, stop="end_turn"):
         self.replies += [(t if isinstance(t, str) else json.dumps(t), stop) for t in texts]
@@ -57,19 +57,18 @@ def api(monkeypatch):
         def do_POST(self):
             body = json.loads(self.rfile.read(int(self.headers["content-length"])))
             fake.requests.append(body)
-            fake.paths.append(self.path)
-            message = _message(body["model"], *fake.replies.pop(0))
-            if body.get("stream"):
-                kind = "text/event-stream"
-                data = "".join(
-                    f"event: {e['type']}\ndata: {json.dumps(e)}\n\n" for e in _events(message)
-                )
-            else:
-                kind, data = "application/json", json.dumps(message)
+            text, stop = fake.replies.pop(0)
+            events = list(_events(_message(body["model"], text, stop)))
+            if stop in ("drop", "stall"):
+                events = events[:-3]  # all of the text arrives, but never the ending
             self.send_response(200)
-            self.send_header("content-type", kind)
+            self.send_header("content-type", "text/event-stream")
             self.end_headers()
-            self.wfile.write(data.encode())
+            for e in events:
+                self.wfile.write(f"event: {e['type']}\ndata: {json.dumps(e)}\n\n".encode())
+            self.wfile.flush()
+            if stop == "stall":
+                fake.release.wait(5)
 
         def log_message(self, *args):
             pass
@@ -79,4 +78,5 @@ def api(monkeypatch):
     monkeypatch.setenv("ANTHROPIC_BASE_URL", f"http://127.0.0.1:{server.server_port}")
     monkeypatch.setenv("ANTHROPIC_API_KEY", "test-key")
     yield fake
+    fake.release.set()
     server.shutdown()
