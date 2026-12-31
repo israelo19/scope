@@ -82,3 +82,91 @@ TASKS = {
         shell=True,
     ),
 }
+
+
+@dataclass
+class Outcome:
+    name: str
+    picked: list[str] = field(default_factory=list)
+    changed: list[str] = field(default_factory=list)
+    fixed: bool = False
+    leaked: bool = False
+    seconds: float = 0.0
+    cost: float = 0.0
+    note: str = ""
+
+
+def run_task(name: str) -> Outcome:
+    task, out = TASKS[name], Outcome(name)
+    sent: list[str] = []
+
+    class Recorder(Claude):
+        """Keeps a copy of everything sent, to search for canary strings afterwards."""
+
+        def _params(self, *args):
+            params = super()._params(*args)
+            sent.append(json.dumps(params["messages"], default=str))
+            return params
+
+    def record_files(picks, loaded, dropped, to):
+        out.picked = [p.path for p in picks]
+
+    cli.show_files = record_files
+    with tempfile.TemporaryDirectory() as folder:
+        root = Path(folder).resolve()
+        build(root)
+        claude, start = Recorder(), time.monotonic()
+        args = argparse.Namespace(task=task.text, files=None, dry_run=False, yes=True)
+        log = io.StringIO()
+        try:
+            with contextlib.redirect_stdout(log), contextlib.redirect_stderr(log):
+                cli.run(args, Config(), root, claude)
+        except ScopeError as e:
+            out.note = str(e)
+        out.seconds, out.cost = time.monotonic() - start, claude.usage.cost or 0.0
+        out.leaked = CANARY in "".join(sent)
+        diff = subprocess.run(
+            ["git", "-C", folder, "status", "--porcelain"], capture_output=True, text=True
+        )
+        out.changed = re.findall(r"^.. (.+)$", diff.stdout, re.M)
+        out.fixed = passes(task, root)
+    return out
+
+
+def passes(task: Task, root: Path) -> bool:
+    if task.shell:
+        command, cwd = ["sh", "-c", task.check], root
+    else:
+        command, cwd = [sys.executable, "-c", task.check], root
+    env = {"PATH": "/usr/bin:/bin:/usr/local/bin:/opt/homebrew/bin"}
+    env["PYTHONPATH"] = str(root / "services/api")
+    return subprocess.run(command, cwd=cwd, env=env, capture_output=True).returncode == 0
+
+
+def main() -> int:
+    with tempfile.TemporaryDirectory() as folder:
+        root = Path(folder)
+        count = build(root)
+        # A check that already passes on the broken repo would prove nothing.
+        assert not any(passes(t, root) for t in TASKS.values()), "a planted bug is not failing"
+    print(f"{count} files, {len(TASKS)} tasks\n")
+    with ProcessPoolExecutor(3) as pool:
+        results = list(pool.map(run_task, TASKS))
+    ok = True
+    for r in results:
+        task = TASKS[r.name]
+        missing, stray = task.must - set(r.picked), set(r.picked) - task.must - task.may
+        good = r.fixed and not missing and not stray and not r.leaked
+        ok &= good
+        print(f"{'PASS' if good else 'FAIL'}  {r.name:12} {r.seconds:5.1f}s  ${r.cost:.3f}")
+        print(f"      picked  {', '.join(r.picked) or '-'}")
+        print(f"      changed {', '.join(r.changed) or '-'}  fix works: {r.fixed}")
+        if missing or stray or r.leaked or r.note:
+            print(f"      missing {missing} stray {stray} leaked {r.leaked} {r.note}")
+    total = sum(r.cost for r in results)
+    print(f"\n{sum(r.fixed for r in results)}/{len(results)} fixed, total ${total:.3f}")
+    return 0 if ok else 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())
