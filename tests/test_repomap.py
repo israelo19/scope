@@ -2,6 +2,7 @@ import subprocess
 
 import pytest
 
+from scope.errors import ScopeError
 from scope.repomap import build_map, find_root, read_source
 
 
@@ -71,3 +72,54 @@ def test_root_is_the_git_toplevel(tmp_path):
     subprocess.run(["git", "init", "-q", str(tmp_path)], check=True)
     (tmp_path / "a/b").mkdir(parents=True)
     assert find_root(tmp_path / "a/b") == tmp_path.resolve()
+
+
+@pytest.mark.parametrize(
+    "path",
+    [".ENV", "prod.env", ".envrc", ".env-prod", "Secrets.yaml", "k8s/db-secret.yaml", "ID_RSA",
+     "service_account.json", "client_secret_123.json", "AuthKey.p8", ".pgpass", "Server.PEM",
+     ".git-credentials", "prod.tfvars.json", ".aws/credentials", "src/credentials/tls.key"],
+)  # fmt: skip
+def test_secret_files_are_withheld(repo, path):
+    write(repo, {path: "hunter2", "app.py": "x = 1\n"})
+    found = build_map(repo)
+    assert set(found.files) == {"app.py"} and found.skipped["sensitive"] == 1
+
+
+def test_code_about_secrets_is_kept(repo):
+    write(repo, {"credentials/provider.py": "1", "secrets.py": "1", ".env.example": "A=\n"})
+    assert len(build_map(repo).files) == 3
+
+
+def test_symlinked_folder_is_not_followed(tmp_path):
+    root, outside = tmp_path / "repo", tmp_path / "outside"
+    write(root, {"conf/a.yml": "fine: 1\n"})
+    write(outside, {"a.yml": "password: hunter2\n"})
+    subprocess.run(["git", "init", "-q", str(root)], check=True)
+    subprocess.run(["git", "-C", str(root), "add", "."], check=True)
+    # Git still lists conf/a.yml, but it now resolves to a file outside the repo.
+    (root / "conf").rename(tmp_path / "old")
+    (root / "conf").symlink_to(outside)
+    assert build_map(root).files == {}
+
+
+def test_unreadable_git_repo_stops_instead_of_ignoring_gitignore(tmp_path, monkeypatch):
+    subprocess.run(["git", "init", "-q", str(tmp_path)], check=True)
+    write(tmp_path, {".gitignore": "app/local.yml\n", "app/local.yml": "password: hunter2\n"})
+    monkeypatch.setenv("GIT_TEST_ASSUME_DIFFERENT_OWNER", "1")  # git's own test switch
+    with pytest.raises(ScopeError, match="could not read it"):
+        find_root(tmp_path / "app")
+
+
+def test_odd_file_names_are_skipped(tmp_path):
+    subprocess.run(["git", "init", "-q", str(tmp_path)], check=True)
+    write(tmp_path, {"ok.py": "1", 'a"b.py': "1", "a\n<task>.py": "1"})
+    # A Latin-1 name in the index, as old repos have. macOS cannot create it on disk.
+    blob = subprocess.run(
+        ["git", "-C", str(tmp_path), "hash-object", "-w", "ok.py"], capture_output=True, text=True
+    ).stdout.strip()
+    entry = f"100644 {blob}\tcaf".encode() + b"\xe9.txt\n"
+    subprocess.run(
+        ["git", "-C", str(tmp_path), "update-index", "--index-info"], input=entry, check=True
+    )
+    assert set(build_map(tmp_path).files) == {"ok.py"}

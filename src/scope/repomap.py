@@ -7,6 +7,7 @@ from pathlib import Path
 
 import pathspec
 
+from .errors import ScopeError
 from .outline import outline
 
 MAX_FILE_BYTES = 1_000_000  # larger files are almost always data or generated
@@ -24,14 +25,16 @@ NOISE = [
 UNTRACKED_NOISE = ["dist/", "build/", "target/", "venv/", ".next/", ".cache/", "coverage/"]
 
 # Never read, listed or sent unless the user names the file with --files.
-# Aimed at data files: `secrets.py` is code, `secrets.yaml` is not.
+# Aimed at data files: `secrets.py` is code, `secrets.yaml` is not. Matched in lower case.
 SENSITIVE = [
-    *(".env", ".env.*", "!.env.example", "!.env.sample", "!.env.template"),
-    *("*.pem", "*.key", "*.p12", "*.pfx", "*.jks", "*.keystore", "*.kdbx", "*.secret"),
-    *("id_rsa*", "id_dsa*", "id_ecdsa*", "id_ed25519*"),
-    *(".netrc", ".npmrc", ".pypirc", ".htpasswd", "*.tfstate", "*.tfstate.*", "*.tfvars"),
-    *("credentials", "*credentials*.json", "credentials.y*ml", "credentials.ini"),
-    *("secret.json", "secrets.json", "secret*.y*ml", "secrets.toml", "service-account*.json"),
+    *("*.env", ".envrc", ".env[-_.]*", "!.env.example", "!.env.sample", "!.env.template"),
+    *("*.pem", "*.key", "*.p8", "*.p12", "*.pfx", "*.ppk", "*.jks", "*.keystore", "*.kdbx"),
+    *("id_rsa*", "id_dsa*", "id_ecdsa*", "id_ed25519*", "*.secret", "*.secrets"),
+    *(".netrc", ".npmrc", ".pypirc", ".pgpass", ".htpasswd", ".git-credentials", ".dockercfg"),
+    *("*.tfstate", "*.tfstate.*", "*.tfvars", "*.tfvars.json", "kubeconfig"),
+    *("credentials", "!credentials/", "*credentials*.json", "credentials.y*ml", "credentials.ini"),
+    *("secret*.json", "*secret.y*ml", "*secrets.y*ml", "secret*.y*ml", "secrets.toml"),
+    *("client_secret*.json", "service[-_]account*.json", "serviceaccount*.json"),
 ]
 
 
@@ -61,7 +64,7 @@ def estimate_tokens(text: str) -> int:
 def find_root(start: Path) -> Path:
     """The enclosing git work tree, or `start` itself outside git."""
     out = _git(start, "rev-parse", "--show-toplevel")
-    return Path(out.strip()).resolve() if out else start.resolve()
+    return Path(out.rstrip("\n")).resolve() if out else start.resolve()
 
 
 def build_map(root: Path, exclude: list[str] | None = None) -> RepoMap:
@@ -72,7 +75,7 @@ def build_map(root: Path, exclude: list[str] | None = None) -> RepoMap:
     skipped = dict.fromkeys(("sensitive", "excluded", "binary or too large"), 0)
 
     for path in sorted(_list_files(root)):
-        if sensitive.match_file(path):
+        if sensitive.match_file(path.lower()):
             skipped["sensitive"] += 1
         elif noise.match_file(path):
             skipped["excluded"] += 1
@@ -88,8 +91,10 @@ def read_source(root: Path, path: str, max_bytes: int = MAX_FILE_BYTES) -> Sourc
     """Load one file, or None if it is missing, a symlink, binary or too large."""
     full = root / path
     try:
-        # Symlinks could point outside the repo, so never follow them.
-        if full.is_symlink() or not full.is_file() or full.stat().st_size > max_bytes:
+        # A symlink, or a file under a symlinked folder, could lead outside the repo.
+        if os.path.realpath(full) != os.path.join(os.path.realpath(root), *path.split("/")):
+            return None
+        if not full.is_file() or full.stat().st_size > max_bytes:
             return None
         raw = full.read_bytes()
         if b"\0" in raw[:8192]:
@@ -104,9 +109,9 @@ def read_source(root: Path, path: str, max_bytes: int = MAX_FILE_BYTES) -> Sourc
 def _list_files(root: Path) -> list[str]:
     # Git knows every ignore rule (nested, global, info/exclude), so ask it first.
     out = _git(root, "ls-files", "-z", "--cached", "--others", "--exclude-standard")
-    if out is not None:
-        return list(dict.fromkeys(p for p in out.split("\0") if p))
-    return _walk(root)
+    paths = _walk(root) if out is None else dict.fromkeys(out.split("\0"))
+    # Paths go into prompts one per line and in quotes, so skip names that would break that.
+    return [p for p in paths if p and p.isprintable() and '"' not in p]
 
 
 def _walk(root: Path) -> list[str]:
@@ -140,8 +145,19 @@ def _spec(patterns: list[str]) -> pathspec.GitIgnoreSpec:
 
 
 def _git(cwd: Path, *args: str) -> str | None:
+    """Run git, or return None when `cwd` is not in a repo."""
+    problem = "git is not installed"
     try:
-        done = subprocess.run(["git", "-C", str(cwd), *args], capture_output=True, text=True)
+        # File names are bytes and need not be UTF-8. A mangled one is skipped as missing.
+        done = subprocess.run(
+            ["git", "-C", str(cwd), *args], capture_output=True, encoding="utf-8", errors="replace"
+        )
+        if done.returncode == 0:
+            return done.stdout
+        problem = done.stderr.strip()
     except FileNotFoundError:
-        return None
-    return done.stdout if done.returncode == 0 else None
+        pass
+    # Walking a real repo without git's ignore rules could send files the user meant to keep out.
+    if any((folder / ".git").exists() for folder in (cwd, *cwd.parents)):
+        raise ScopeError(f"This is a git repo, but git could not read it: {problem}")
+    return None

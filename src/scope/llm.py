@@ -5,6 +5,8 @@ from dataclasses import dataclass, field
 
 import anthropic
 
+from .errors import ScopeError
+
 
 @dataclass(frozen=True)
 class Model:
@@ -38,10 +40,6 @@ LONG_PROMPT = 100_000
 # Every request streams, so a healthy connection is never quiet for long: the API sends
 # keepalives while a model thinks. The SDK default would sit on a dead one for 10 minutes.
 SILENCE_LIMIT = 90.0
-
-
-class ScopeError(Exception):
-    """A failure to show the user as one plain sentence, without a traceback."""
 
 
 @dataclass
