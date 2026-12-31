@@ -111,3 +111,81 @@ def confirm(claude, model, task, repo, picks) -> tuple[list[Pick], list[str]]:
         f"\n\n<task>\n{task}\n</task>"
     )
     return _parse(claude.ask_json("confirm", model, CONFIRM_SYSTEM, prompt, SCHEMA), repo)
+
+
+def render_map(repo: RepoMap, matches: list[Match], budget: int = MAP_TOKENS) -> str:
+    """Best matches in detail, then everything else with as much detail as still fits."""
+    parts = ["# Best word matches with the task"] if matches else []
+    for m in matches[:DETAILED]:
+        hits = ", ".join(f"{term} x{n}" for term, n in m.terms.items()) or "file name"
+        parts.append(f"{m.path}  (matches: {hits})")
+        parts += [f"  {line}" for line in repo.files[m.path].outline]
+    head = "\n".join(parts)
+
+    # Name every remaining file, then spend spare room on one-line outlines, weaker word
+    # matches first. In a huge repo names get at most half, so matches still keep outlines.
+    ranked = [m.path for m in matches[DETAILED:]]
+    top = {m.path for m in matches[:DETAILED]}
+    rest = [p for p in dict.fromkeys([*ranked, *repo.files]) if p not in top]
+    left = budget - estimate_tokens(head)
+    names = min(estimate_tokens(_tree(rest, left)), left // 2)
+    left -= names
+    lines, named_only = [], []
+    for path in rest:
+        line = f"{path}: {'; '.join(s.strip() for s in repo.files[path].outline[:COMPACT])}"
+        if (cost := estimate_tokens(line)) <= left:
+            lines.append(line)
+            left -= cost
+        else:
+            named_only.append(path)
+    body = "\n".join(sorted(lines))
+    if named_only:
+        body += "\n\n# Files listed by name only\n" + _tree(named_only, names)
+    return f"{head}\n\n# Other files\n{body}"
+
+
+def _tree(paths, budget: int) -> str:
+    """Paths grouped by directory. Past the budget, list only the directory and its size."""
+    folders: dict[str, list[str]] = defaultdict(list)
+    for path in paths:
+        folder, _, name = path.rpartition("/")
+        folders[folder].append(name)
+    out = []
+    # Smallest directories first, so one huge data folder cannot crowd out the source tree.
+    for folder, names in sorted(folders.items(), key=lambda kv: (len(kv[1]), kv[0])):
+        line = f"{folder or '.'}/: {', '.join(names)}"
+        if (cost := estimate_tokens(line)) > budget:
+            line = f"{folder or '.'}/: ({len(names)} files not listed)"
+            cost = estimate_tokens(line)
+        budget -= cost
+        if budget < 0:
+            out.append("(more directories not listed)")
+            break
+        out.append(line)
+    return "\n".join(sorted(out))
+
+
+def _parse(answer: str, repo: RepoMap) -> tuple[list[Pick], list[str]]:
+    """Trust nothing: every path must resolve to a file the walker actually found."""
+    try:
+        entries = json.loads(answer)["files"]
+        named = [(e["path"], e["role"], e["reason"]) for e in entries]
+    except (ValueError, KeyError, TypeError) as e:
+        raise ScopeError("The selector model did not return a usable file list.") from e
+    picks: dict[str, Pick] = {}
+    unknown = []
+    for name, role, reason in named:
+        if path := _resolve(name, repo):
+            picks.setdefault(path, Pick(path, role, reason))
+        else:
+            unknown.append(name)
+    return list(picks.values()), unknown
+
+
+def _resolve(name: str, repo: RepoMap) -> str | None:
+    name = name.strip().strip("`'\"").removeprefix("./")
+    if name in repo.files:
+        return name
+    # Models sometimes drop a leading folder. Repair it only when there is one candidate.
+    ends = [path for path in repo.files if path.endswith("/" + name)] if name else []
+    return ends[0] if len(ends) == 1 else None
