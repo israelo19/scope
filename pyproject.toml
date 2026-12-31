@@ -1,0 +1,46 @@
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[project]
+name = "scope-cli"
+version = "0.1.0"
+description = "Point a strong coding model at one task, scoped to only the files that matter."
+readme = "README.md"
+requires-python = ">=3.12"
+license = "MIT"
+license-files = ["LICENSE"]
+authors = [{ name = "Israel Ogwu" }]
+keywords = ["llm", "claude", "cli", "coding", "context"]
+classifiers = [
+  "Development Status :: 3 - Alpha",
+  "Environment :: Console",
+  "Intended Audience :: Developers",
+  "Programming Language :: Python :: 3.12",
+]
+dependencies = [
+  "anthropic>=2.25,<3",
+  "pathspec>=0.12", # .gitignore-style matching for excludes
+]
+
+[project.scripts]
+scope = "scope.cli:main"
+
+[project.urls]
+Repository = "https://github.com/israelo19/scope"
+
+[dependency-groups]
+dev = ["pytest>=8", "ruff>=0.8"]
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/scope"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+
+[tool.ruff]
+line-length = 100
+target-version = "py312"
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "B", "UP", "SIM"]
