@@ -49,6 +49,7 @@ def test_long_files_are_capped():
     [
         ("app/config.py", 'TOKEN = "hunter2"\n'),
         ("config.js", "module.exports = {\n  password: 'hunter2',\n}\n"),
+        ("keys.h", '#define API_KEY "hunter2"\n'),
         ("keys.ts", 'export const API_KEY = "hunter2"\n'),
         ("deploy/env.prod", "export TOKEN=hunter2\n"),
         ("web.config", '<add key="db" value="hunter2" />\n'),

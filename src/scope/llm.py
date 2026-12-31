@@ -1,5 +1,6 @@
 """Claude API calls, token accounting and cost estimates."""
 
+import re
 from contextlib import contextmanager
 from dataclasses import dataclass, field
 
@@ -21,7 +22,8 @@ class Model:
     max_output: int = 128_000
 
 
-# List prices as of 2026-12. Unlisted models still work; their cost shows as unknown.
+# List prices as of 2026-12. Unlisted models are sent the same settings as current ones, and
+# their cost shows as unknown.
 MODELS = {
     "claude-fable-5-2": Model(8, 40, fallback=True),
     "claude-fable-5-1": Model(10, 50, fallback=True),
@@ -36,6 +38,12 @@ MODELS = {
     "claude-haiku-4-5": Model(1, 5, adaptive=False, max_output=64_000),
 }
 LONG_PROMPT = 100_000
+
+
+def find_model(name: str) -> Model | None:
+    """Look a model up by name, with or without a date such as `-20251001` at the end."""
+    return MODELS.get(re.sub(r"-\d{8}$", "", name))
+
 
 # Every request streams, so a healthy connection is never quiet for long: the API sends
 # keepalives while a model thinks. The SDK default would sit on a dead one for 10 minutes.
@@ -54,20 +62,24 @@ class Call:
 @dataclass
 class Usage:
     calls: list[Call] = field(default_factory=list)
+    unfinished: int = 0  # calls that broke off before the API reported their tokens
 
     def add(self, step: str, message) -> None:
-        u = message.usage
-        written, read = u.cache_creation_input_tokens or 0, u.cache_read_input_tokens or 0
-        prompt = u.input_tokens + written + read
+        # When a fallback model takes over, each attempt is billed and listed in `iterations`.
+        # The top-level numbers cover only the last one.
+        attempts = getattr(message.usage, "iterations", None) or [message.usage]
+        for u in attempts:
+            if u.output_tokens or len(attempts) == 1:
+                self._add(step, getattr(u, "model", None) or message.model, u)
+
+    def _add(self, step: str, name: str, u) -> None:
         cost = None
-        if model := MODELS.get(message.model):
-            is_long = model.long_input and prompt > LONG_PROMPT
+        if model := find_model(name):
+            is_long = model.long_input and u.input_tokens > LONG_PROMPT
             rate_in = model.long_input if is_long else model.input
             rate_out = model.long_output if is_long else model.output
-            # 5-minute cache writes cost 1.25x and reads about 0.1x the input rate.
-            billed_in = u.input_tokens + 1.25 * written + 0.1 * read
-            cost = (billed_in * rate_in + u.output_tokens * rate_out) / 1_000_000
-        self.calls.append(Call(step, message.model, prompt, u.output_tokens, cost))
+            cost = (u.input_tokens * rate_in + u.output_tokens * rate_out) / 1_000_000
+        self.calls.append(Call(step, name, u.input_tokens, u.output_tokens, cost))
 
     @property
     def cost(self) -> float | None:
@@ -80,7 +92,9 @@ class Claude:
 
     def __init__(self):
         # No explicit key: resolves ANTHROPIC_API_KEY, then an `ant auth login` profile.
-        self._client = anthropic.Anthropic(timeout=anthropic.Timeout(SILENCE_LIMIT, connect=10.0))
+        timeout = anthropic.Timeout(SILENCE_LIMIT, connect=10.0)
+        with _friendly_errors():
+            self._client = anthropic.Anthropic(timeout=timeout)
         self.usage = Usage()
 
     def ask_json(self, step: str, model: str, system: str, prompt: str, schema: dict) -> str:
@@ -94,7 +108,7 @@ class Claude:
     def write(self, step: str, model: str, system: str, messages: list[dict], on_text) -> object:
         """One long-form request. Returns the full message, so a follow-up can append it."""
         params = self._params(model, system, messages, "high")
-        info = MODELS.get(model)
+        info = find_model(model)
         api = self._client.messages
         if info and info.fallback:
             # Benign security fixes can trip a safety classifier; let the API retry elsewhere.
@@ -106,15 +120,17 @@ class Claude:
 
     def _send(self, step: str, api, params: dict, on_text=None):
         with _friendly_errors(), api.stream(**params) as stream:
+            self.usage.unfinished += 1  # the request was accepted, so it may cost something
             for text in stream.text_stream:
                 if on_text:
                     on_text(text)
             message = stream.get_final_message()
+        self.usage.unfinished -= 1
         self.usage.add(step, message)
         return message
 
     def _params(self, model: str, system: str, messages: list[dict], effort: str) -> dict:
-        info = MODELS.get(model, Model(0, 0))
+        info = find_model(model) or Model(0, 0)
         params = {
             "model": model,
             "max_tokens": info.max_output,
@@ -132,9 +148,9 @@ def _text(message) -> str:
         case "end_turn":
             return "".join(block.text for block in message.content if block.type == "text")
         case "refusal":
-            problem = "declined this task. Try another --model."
+            problem = "declined this task. Try another model with --model or --selector-model."
         case "max_tokens" | "model_context_window_exceeded":
-            problem = "ran out of room. Try a smaller --budget or task."
+            problem = "ran out of room. Try a narrower task, or name fewer files with --files."
         case None:  # the SDK raises nothing when a stream is cut off
             problem = "was cut off mid-answer by a dropped connection. Try again."
         case other:
@@ -161,3 +177,5 @@ def _friendly_errors():
         raise ScopeError(f"API error {e.status_code}: {e.message}") from e
     except anthropic.APIConnectionError as e:
         raise ScopeError("Could not reach the Claude API. Check your connection.") from e
+    except anthropic.AnthropicError as e:  # for example, a sign-in profile that does not exist
+        raise ScopeError(f"Claude API problem: {e}") from e

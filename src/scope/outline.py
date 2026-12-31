@@ -68,8 +68,8 @@ _HAS_SECTIONS = {".toml", ".ini", ".cfg", ".conf"}
 # more likely the end of a base64 secret than an empty setting.
 _CONFIG_KEY = re.compile(r"""^(\s*(?:-\s+)?)["']?([\w./@-]+)["']?\s*(?::|=(?!=|\s*$))""")
 _SECTION = re.compile(r"""^\s*(\[[^\]"']+\])\s*$""")
-# Where a literal value starts in a line of code: `= "`, `: '`.
-_LITERAL = re.compile(r"""\s*[:=]\s*["'`].*""")
+# From where a literal value starts in a line of code: `= "`, `: '`, or after a C constant.
+_LITERAL = re.compile(r"""(^#define\s+\w+).*|\s*[:=]\s*["'`].*""")
 
 
 def outline(path: str, text: str, max_items: int = 40) -> list[str]:
@@ -93,7 +93,7 @@ def _signatures(text: str, pattern: re.Pattern, max_items: int) -> list[str]:
             # Keep one space of indent so methods read as nested under their class.
             indent = " " if line[:1].isspace() else ""
             # Drop string values, in case a constant holds a secret.
-            items.append(indent + _clip(_LITERAL.sub("", line.strip()).rstrip("{:( ")))
+            items.append(indent + _clip(_LITERAL.sub(r"\1", line.strip()).rstrip("{:( ")))
             if len(items) == max_items:
                 break
     return items
