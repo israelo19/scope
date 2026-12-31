@@ -11,14 +11,14 @@ from dataclasses import dataclass
 from .context import fair_share, pack, render
 from .llm import Claude, ScopeError
 from .prefilter import Match, extract_terms
-from .repomap import RepoMap, estimate_tokens
+from .repomap import RepoMap, SourceFile, estimate_tokens
 
 MAP_TOKENS = 90_000  # stays under Haiku's 100K long-prompt price step
 CONFIRM_TOKENS = 70_000
 CONFIRM_FILE_TOKENS = 12_000
 PATH_TOKENS = 20_000  # the path list that lets a model name files beyond those it was shown
 DETAILED = 40  # lexical candidates shown with their full outline
-COMPACT = 12  # outline items per file for everything else
+COMPACT = 12  # outline items per file in a one-line summary
 
 SCHEMA = {
     "type": "object",
@@ -88,14 +88,16 @@ class Pick:
 
 def select(
     claude: Claude, model: str, task: str, repo: RepoMap, matches: list[Match]
-) -> tuple[list[Pick], list[str]]:
-    """Return ranked picks and any paths the model named that do not exist."""
+) -> tuple[list[Pick], list[str], list[str]]:
+    """Return ranked picks, shortlisted paths that were not picked, and paths that do not exist."""
     first, unknown = shortlist(claude, model, task, repo, matches)
     if not first:
-        return [], unknown
+        return [], [], unknown
     final, more_unknown = confirm(claude, model, task, repo, first)
     # An empty confirmation after a non-empty shortlist is more likely a miss than a verdict.
-    return final or first[:3], unknown + more_unknown
+    final = final or first[:3]
+    picked = {p.path for p in final}
+    return final, [p.path for p in first if p.path not in picked], unknown + more_unknown
 
 
 def shortlist(claude, model, task, repo, matches) -> tuple[list[Pick], list[str]]:
@@ -113,6 +115,11 @@ def confirm(claude, model, task, repo, picks) -> tuple[list[Pick], list[str]]:
         f"\n\n<task>\n{task}\n</task>"
     )
     return _parse(claude.ask_json("confirm", model, CONFIRM_SYSTEM, prompt, SCHEMA), repo)
+
+
+def summary(file: SourceFile) -> str:
+    """One line for a file: its path and main definitions."""
+    return f"{file.path}: {'; '.join(item.strip() for item in file.outline[:COMPACT])}"
 
 
 def render_map(repo: RepoMap, matches: list[Match], budget: int = MAP_TOKENS) -> str:
@@ -134,7 +141,7 @@ def render_map(repo: RepoMap, matches: list[Match], budget: int = MAP_TOKENS) ->
     left -= names
     lines, named_only = [], []
     for path in rest:
-        line = f"{path}: {'; '.join(s.strip() for s in repo.files[path].outline[:COMPACT])}"
+        line = summary(repo.files[path])
         if (cost := estimate_tokens(line)) <= left:
             lines.append(line)
             left -= cost

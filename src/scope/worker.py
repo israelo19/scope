@@ -8,7 +8,7 @@ from .llm import Claude, ScopeError
 from .patch import Change, EditError, parse_changes
 from .prefilter import extract_terms
 from .repomap import RepoMap, SourceFile
-from .selector import PATH_TOKENS, path_tree
+from .selector import PATH_TOKENS, path_tree, summary
 
 MAX_FOLLOW_UPS = 2  # one round for missing files, one to repair an edit
 
@@ -47,8 +47,9 @@ stretches.
 - To fill in a file that is empty, leave <search> empty.
 - Never abbreviate code with placeholders such as "rest unchanged".
 
-If you cannot make a correct change without seeing another file, do not guess. Reply with only \
-this block, using exact paths from <all_paths>:
+Files in <not_included> looked relevant but were left out, so check whether the change must reach \
+them too. If you cannot make a correct change without seeing another file, do not guess. Reply \
+with only this block, using exact paths from <all_paths>:
 
 <need_files>
 src/other.py
@@ -72,6 +73,7 @@ def solve(
     task: str,
     repo: RepoMap,
     loaded: list[Loaded],
+    left_out: list[str],
     budget: int,
     on_text,
 ) -> Result:
@@ -79,8 +81,11 @@ def solve(
     visible: dict[str, SourceFile] = {item.file.path: item.file for item in loaded}
     # The task goes last, after the long material, where models follow it best.
     paths = path_tree(repo.files, PATH_TOKENS)
+    # Selection sometimes drops a file that matters. Naming the runners-up lets the worker ask.
+    runners_up = "\n".join(summary(repo.files[path]) for path in left_out) or "(none)"
     prompt = (
-        f"<all_paths>\n{paths}\n</all_paths>\n\n<files>\n{render(loaded)}\n</files>"
+        f"<all_paths>\n{paths}\n</all_paths>\n\n<not_included>\n{runners_up}\n</not_included>"
+        f"\n\n<files>\n{render(loaded)}\n</files>"
         f"\n\n<task>\n{task}\n</task>"
     )
     messages: list[dict] = [{"role": "user", "content": prompt}]

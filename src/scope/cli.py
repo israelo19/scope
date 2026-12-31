@@ -65,9 +65,9 @@ def run(args: argparse.Namespace, config: Config, root: Path, claude: Claude) ->
     with status("mapping the repo"):
         repo = build_map(root, config.exclude)
     if args.files:
-        picks = manual_picks(args.files, repo)
+        picks, runners_up = manual_picks(args.files, repo), []
     else:
-        picks = auto_picks(args.task, config, repo, claude)
+        picks, runners_up = auto_picks(args.task, config, repo, claude)
 
     loaded, dropped = pack(
         [repo.files[p.path] for p in picks], extract_terms(args.task), config.budget
@@ -75,10 +75,13 @@ def run(args: argparse.Namespace, config: Config, root: Path, claude: Claude) ->
     show_files(picks, loaded, dropped, to=sys.stdout if args.dry_run else sys.stderr)
     if args.dry_run:
         return 0
-    return apply_change(args, config, repo, claude, loaded)
+    return apply_change(args, config, repo, claude, loaded, dropped + runners_up)
 
 
-def auto_picks(task: str, config: Config, repo: RepoMap, claude: Claude) -> list[Pick]:
+def auto_picks(
+    task: str, config: Config, repo: RepoMap, claude: Claude
+) -> tuple[list[Pick], list[str]]:
+    """The chosen files, and the paths of the ones that came close."""
     if not repo.files:
         raise ScopeError(f"No readable text files in {repo.root}.")
     if left_out := ", ".join(f"{n:,} {reason}" for reason, n in repo.skipped.items() if n):
@@ -87,12 +90,12 @@ def auto_picks(task: str, config: Config, repo: RepoMap, claude: Claude) -> list
     if not matches:
         say("no file shares a word with the task, so choosing from the repo map alone")
     with status(f"{config.selector_model} is choosing from {len(repo.files)} files"):
-        picks, unknown = select(claude, config.selector_model, task, repo, matches)
+        picks, runners_up, unknown = select(claude, config.selector_model, task, repo, matches)
     if unknown:
         say(f"ignored paths that are not in the map: {', '.join(unknown)}")
     if not picks:
         raise ScopeError("No relevant files found. Reword the task, or name files with --files.")
-    return picks
+    return picks, runners_up
 
 
 def manual_picks(names: list[str], repo: RepoMap) -> list[Pick]:
@@ -114,11 +117,23 @@ def manual_picks(names: list[str], repo: RepoMap) -> list[Pick]:
 
 
 def apply_change(
-    args: argparse.Namespace, config: Config, repo: RepoMap, claude: Claude, loaded: list[Loaded]
+    args: argparse.Namespace,
+    config: Config,
+    repo: RepoMap,
+    claude: Claude,
+    loaded: list[Loaded],
+    left_out: list[str],
 ) -> int:
     with status(f"{config.model} is working") as progress:
         result = solve(
-            claude, config.model, args.task, repo, loaded, config.budget, progress.received
+            claude,
+            config.model,
+            args.task,
+            repo,
+            loaded,
+            left_out,
+            config.budget,
+            progress.received,
         )
     if result.added:
         say(f"the worker also asked for: {', '.join(result.added)}")

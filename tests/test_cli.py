@@ -101,6 +101,16 @@ def test_worker_can_ask_for_a_missing_file(repo, api, capsys):
     assert "app/health.py" in capsys.readouterr().err
 
 
+def test_worker_is_told_which_shortlisted_files_were_left_out(repo, api):
+    api.pick("app/server.py", "app/health.py")
+    api.pick("app/server.py")
+    api.reply(FIX)
+    assert main(["fix the port", "--yes"]) == 0
+    prompt = api.requests[2]["messages"][0]["content"]
+    section = prompt.split("<not_included>")[1].split("</not_included>")[0]
+    assert "app/health.py: def health()" in section and "app/server.py" not in section
+
+
 def test_failed_edit_is_repaired_once(repo, api):
     api.reply(FIX.replace("PORT = 80\n", "PORT = 81\n"), FIX)
     assert main(["fix the port", "--yes", "--files", "app/server.py"]) == 0
